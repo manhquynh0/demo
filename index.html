@@ -104,6 +104,7 @@ label{display:block;font-size:13px;font-weight:600;color:var(--mute)}label input
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 @media print{body *{visibility:hidden}.box,.box *{visibility:visible}.modal{position:absolute;background:none}.box{box-shadow:none;max-height:none}.noprint{display:none!important}}
 a.btn{text-decoration:none}
+.qrsvg{width:220px;height:220px;stroke:none;display:block;margin:6px auto}
 </style>
 <div id="root"></div>
 <div class="modal" id="modal"><div class="box" id="box"></div></div>
@@ -148,7 +149,7 @@ function save(){try{localStorage.setItem(KEY,JSON.stringify(db))}catch(e){}}
 function migrate(){db.orders.forEach(o=>{if(!o.by)o.by=db.users.find(u=>u.name===o.user)?.u||''});return db}
 
 function seed(){
-  db={seq:{},store:{name:'Bách Hóa Minh An',phone:'028 3822 1234',addr:'25 Nguyễn Văn Cừ, Q.5, TP.HCM',footer:'Cảm ơn quý khách, hẹn gặp lại!'},
+  db={seq:{},store:{name:'Bách Hóa Minh An',phone:'028 3822 1234',addr:'25 Nguyễn Văn Cừ, Q.5, TP.HCM',footer:'Cảm ơn quý khách, hẹn gặp lại!',bank:{bin:'',acc:'',name:''}},
     users:[{u:'admin',p:'123456',name:'Quản lý',role:'admin'},{u:'thungan',p:'123456',name:'Thu ngân',role:'staff'}],
     products:[],customers:[],suppliers:[],orders:[],imports:[],cash:[],custPrices:{}};
   let r=7;const rnd=()=>(r=(r*9301+49297)%233280)/233280,pick=a=>a[Math.floor(rnd()*a.length)];
@@ -218,6 +219,61 @@ const ICON={
  gear:'<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/>',
  bell:'<path d="M6 9a6 6 0 0112 0c0 7 3 7 3 8H3c0-1 3-1 3-8M10 21h4"/>'};
 const ic=k=>`<svg viewBox="0 0 24 24">${ICON[k]}</svg>`;
+/* ---------- Mã QR chuyển khoản (chuẩn VietQR / NAPAS), tự vẽ trong trang, không cần Internet ---------- */
+const BANKS=[['970436','Vietcombank'],['970415','VietinBank'],['970418','BIDV'],['970405','Agribank'],['970407','Techcombank'],['970422','MB Bank'],['970416','ACB'],['970432','VPBank'],['970403','Sacombank'],['970423','TPBank'],['970441','VIB'],['970443','SHB'],['970437','HDBank'],['970448','OCB'],['970426','MSB'],['970440','SeABank'],['970431','Eximbank'],['970449','LPBank'],['970428','Nam A Bank'],['970409','Bac A Bank'],['970412','PVcomBank'],['970425','ABBANK'],['970452','Kienlongbank'],['970419','NCB'],['970429','SCB']];
+const bank=()=>db.store.bank||{},bankOK=()=>!!(bank().bin&&bank().acc);
+const ascii=s=>fold(s||'').toUpperCase().replace(/[^A-Z0-9 ]/g,'').replace(/\s+/g,' ').trim();
+function crc16(s){let c=0xFFFF;for(const ch of s){c^=ch.charCodeAt(0)<<8;for(let i=0;i<8;i++)c=(c&0x8000?(c<<1)^0x1021:c<<1)&0xFFFF}return c.toString(16).toUpperCase().padStart(4,'0')}
+/* Chuỗi EMVCo: amount = 0 tạo mã tĩnh (khách tự nhập số tiền) */
+function vietqr(amount,info){
+  const f=(id,v)=>id+pad(v.length)+v,b=bank(),msg=ascii(info).slice(0,25);
+  const s=f('00','01')+f('01',amount?'12':'11')+f('38',f('00','A000000727')+f('01',f('00',b.bin)+f('01',b.acc))+f('02','QRIBFTTA'))+f('53','704')+(amount?f('54',String(Math.round(amount))):'')+f('58','VN')+(msg?f('62',f('08',msg)):'')+'6304';
+  return s+crc16(s);
+}
+/* Bộ mã hóa QR: chế độ byte, mức sửa lỗi M, phiên bản 1–10 */
+function qrMatrix(text){
+  const bytes=[...new TextEncoder().encode(text)],ECC=[0,10,16,26,18,24,16,18,22,22,26],NB=[0,1,1,1,2,2,4,4,4,5,5];
+  const raw=v=>{let r=(16*v+128)*v+64;if(v>=2){const a=Math.floor(v/7)+2;r-=(25*a-10)*a-55;if(v>=7)r-=36}return r};
+  const cap=v=>(Math.floor(raw(v)/8)-ECC[v]*NB[v])*8;
+  let v=1;while(v<=10&&4+(v<10?8:16)+bytes.length*8>cap(v))v++;
+  if(v>10)throw Error('Nội dung QR quá dài');
+  const bits=[],put=(x,k)=>{for(let i=k-1;i>=0;i--)bits.push(x>>>i&1)},C=cap(v);
+  put(4,4);put(bytes.length,v<10?8:16);bytes.forEach(x=>put(x,8));put(0,Math.min(4,C-bits.length));put(0,(8-bits.length%8)%8);
+  for(let p=0xEC;bits.length<C;p^=0xEC^0x11)put(p,8);
+  const data=[];for(let i=0;i<bits.length;i+=8)data.push(parseInt(bits.slice(i,i+8).join(''),2));
+  const mul=(x,y)=>{let z=0;for(let i=7;i>=0;i--){z=(z<<1)^((z>>>7)*0x11D);z^=(y>>>i&1)*x}return z};
+  const deg=ECC[v],div=Array(deg).fill(0);div[deg-1]=1;
+  for(let i=0,root=1;i<deg;i++,root=mul(root,2))for(let j=0;j<deg;j++){div[j]=mul(div[j],root);if(j+1<deg)div[j]^=div[j+1]}
+  const rem=d=>{const r=Array(deg).fill(0);for(const x of d){const f=x^r.shift();r.push(0);div.forEach((c,i)=>r[i]^=mul(c,f))}return r};
+  const nb=NB[v],rc=Math.floor(raw(v)/8),ns=nb-rc%nb,sl=Math.floor(rc/nb),blocks=[];
+  for(let i=0,k=0;i<nb;i++){const d=data.slice(k,k+sl-deg+(i<ns?0:1));k+=d.length;const e=rem(d);if(i<ns)d.push(0);blocks.push(d.concat(e))}
+  const cw=[];for(let i=0;i<blocks[0].length;i++)blocks.forEach((b,j)=>{if(i!==sl-deg||j>=ns)cw.push(b[i])});
+  const n=v*4+17,m=Array.from({length:n},()=>Array(n).fill(0)),fn=Array.from({length:n},()=>Array(n).fill(0));
+  const set=(x,y,d)=>{m[y][x]=d?1:0;fn[y][x]=1};
+  for(let i=0;i<n;i++){set(6,i,i%2===0);set(i,6,i%2===0)}
+  [[3,3],[n-4,3],[3,n-4]].forEach(([x,y])=>{for(let dy=-4;dy<=4;dy++)for(let dx=-4;dx<=4;dx++){const d=Math.max(Math.abs(dx),Math.abs(dy)),xx=x+dx,yy=y+dy;if(xx>=0&&xx<n&&yy>=0&&yy<n)set(xx,yy,d!==2&&d!==4)}});
+  const al=[];if(v>1){const a=Math.floor(v/7)+2,step=Math.ceil((v*4+4)/(a*2-2))*2;al.push(6);for(let p=n-7;al.length<a;p-=step)al.splice(1,0,p)}
+  const L=al.length-1;al.forEach((y,i)=>al.forEach((x,j)=>{if(!(i===0&&j===0||i===0&&j===L||i===L&&j===0))for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++)set(x+dx,y+dy,Math.max(Math.abs(dx),Math.abs(dy))!==1)}));
+  const fmt=mask=>{let r=mask;for(let i=0;i<10;i++)r=(r<<1)^((r>>>9)*0x537);const b=(mask<<10|r)^0x5412,g=i=>b>>>i&1;
+    for(let i=0;i<=5;i++)set(8,i,g(i));set(8,7,g(6));set(8,8,g(7));set(7,8,g(8));for(let i=9;i<15;i++)set(14-i,8,g(i));
+    for(let i=0;i<8;i++)set(n-1-i,8,g(i));for(let i=8;i<15;i++)set(8,n-15+i,g(i));set(8,n-8,1)};
+  if(v>=7){let r=v;for(let i=0;i<12;i++)r=(r<<1)^((r>>>11)*0x1F25);const b=v<<12|r;for(let i=0;i<18;i++){const t=b>>>i&1,a=n-11+i%3,c=Math.floor(i/3);set(a,c,t);set(c,a,t)}}
+  fmt(0);
+  let k=0;for(let right=n-1;right>=1;right-=2){if(right===6)right=5;for(let vert=0;vert<n;vert++)for(let j=0;j<2;j++){const x=right-j,y=((right+1)&2)===0?n-1-vert:vert;if(!fn[y][x]&&k<cw.length*8){m[y][x]=cw[k>>>3]>>>(7-(k&7))&1;k++}}}
+  const MK=[(x,y)=>(x+y)%2,(x,y)=>y%2,(x,y)=>x%3,(x,y)=>(x+y)%3,(x,y)=>(Math.floor(x/3)+Math.floor(y/2))%2,(x,y)=>x*y%2+x*y%3,(x,y)=>(x*y%2+x*y%3)%2,(x,y)=>((x+y)%2+x*y%3)%2];
+  const apply=q=>{for(let y=0;y<n;y++)for(let x=0;x<n;x++)if(!fn[y][x]&&MK[q](x,y)===0)m[y][x]^=1};
+  const score=()=>{let s=0;for(let i=0;i<n;i++)for(const l of [m[i].join(''),m.map(r=>r[i]).join('')]){(l.match(/0{5,}|1{5,}/g)||[]).forEach(r=>s+=r.length-2);s+=40*(('0000'+l+'0000').match(/(?=00001011101|10111010000)/g)||[]).length}
+    for(let y=0;y<n-1;y++)for(let x=0;x<n-1;x++){const c=m[y][x];if(c===m[y][x+1]&&c===m[y+1][x]&&c===m[y+1][x+1])s+=3}
+    const dark=m.flat().reduce((a,b)=>a+b,0);return s+10*(Math.ceil(Math.abs(dark*20-n*n*10)/(n*n))-1)};
+  let best=0,bs=Infinity;for(let q=0;q<8;q++){apply(q);fmt(q);const s=score();if(s<bs){bs=s;best=q}apply(q)}
+  apply(best);fmt(best);return m;
+}
+function qrSvg(text){const m=qrMatrix(text),n=m.length;let d='';m.forEach((r,y)=>r.forEach((c,x)=>{if(c)d+=`M${x+4} ${y+4}h1v1h-1z`}));
+  return `<svg class="qrsvg" viewBox="0 0 ${n+8} ${n+8}" role="img" aria-label="Mã QR chuyển khoản" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="#fff"/><path d="${d}" fill="#000"/></svg>`}
+/* Chưa cài tài khoản: hiện mã QR minh họa (chỉ chứa chữ, quét không chuyển được tiền) để demo */
+function qrBlock(amount,info){
+  if(!bankOK())return `<div style="text-align:center">${qrSvg(['DEMO - MA QR MINH HOA, KHONG CHUYEN TIEN THAT',ascii(info),amount?Math.round(amount)+' VND':''].filter(Boolean).join(' | '))}<div class="hint"><b>Ngân hàng Demo</b> · 0000 0000 0000 · CUA HANG DEMO${ascii(info)?`<br>Nội dung: ${esc(ascii(info))}`:''}</div><div class="tag a" style="margin-top:6px">Mã minh họa để demo</div></div>`;
+  const b=bank();return `<div style="text-align:center">${qrSvg(vietqr(amount,info))}<div class="hint"><b>${esc(BANKS.find(x=>x[0]===b.bin)?.[1]||b.bin)}</b> · ${esc(b.acc)} · ${esc(b.name)}${ascii(info)?`<br>Nội dung: ${esc(ascii(info))}`:''}</div></div>`}
 const kpi=(icon,label,val,tone='')=>`<div class="kpi"><i class="${tone}">${ic(icon)}</i><div><span>${label}</span><b>${val}</b></div></div>`;
 let toastTimer;
 function toast(t,err){const e=$('#toast');e.textContent=t;e.className='toast on'+(err?' err':'');clearTimeout(toastTimer);toastTimer=setTimeout(()=>e.classList.remove('on'),2600)}
@@ -394,6 +450,7 @@ PAGES['bao-cao']={title:'Báo cáo doanh thu & lợi nhuận',icon:'chart',admin
 PAGES['cai-dat']={title:'Thiết lập cửa hàng',icon:'gear',admin:1,body(){const s=db.store;
   return `<div class="half"><div class="card"><div class="head">Thông tin cửa hàng<button class="btn o sm" data-act="editStore">Sửa</button></div>${[['Tên',s.name],['Điện thoại',s.phone],['Địa chỉ',s.addr],['Lời cuối hóa đơn',s.footer]].map(([a,b])=>`<div class="li"><span class="hint">${a}</span><span style="text-align:right;flex:1">${esc(b)}</span></div>`).join('')}</div>
   <div class="card"><div class="head">Tài khoản nhân viên<button class="btn o sm" data-act="editUser">+ Thêm</button></div>${db.users.map(u=>`<div class="li"><span><b>${esc(u.name)}</b> <span class="hint">${esc(u.u)}</span></span><span><span class="tag ${u.role==='admin'?'':'a'}">${u.role==='admin'?'Quản trị':'Nhân viên'}</span> <button class="btn o sm" data-act="editUser" data-id="${esc(u.u)}">Sửa</button></span></div>`).join('')}<p class="hint" style="margin-bottom:0"><b>Quản trị:</b> xem và thao tác toàn bộ.<br><b>Nhân viên:</b> bán hàng, quản lý khách hàng; chỉ xem số đơn, doanh thu, giá bán của hóa đơn do chính mình lập. Không xem giá vốn, giá nhập, lợi nhuận, hàng hóa &amp; tồn kho, nhập hàng, nhà cung cấp, sổ quỹ, báo cáo, thiết lập.</p></div></div>
+  <div class="card"><div class="head">Tài khoản nhận chuyển khoản<button class="btn o sm" data-act="editBank">Sửa</button></div>${bankOK()?`<div class="row" style="align-items:center">${qrBlock(0,'')}<p class="hint" style="flex:1 1 240px">Khi bán hàng chọn <b>Chuyển khoản</b>, mã QR hiện ra kèm sẵn số tiền và mã hóa đơn để khách quét. Mã bên cạnh là mã tĩnh (khách tự nhập số tiền), có thể in dán tại quầy.</p></div>`:'<p class="hint">Chưa cài nên đang dùng <b>mã QR minh họa</b> để demo (quét không chuyển được tiền). Thêm ngân hàng và số tài khoản thật để dùng mã VietQR thật.</p>'}</div>
   <div class="card"><div class="head">Dữ liệu</div><p class="hint">Dữ liệu được lưu trong trình duyệt của máy này.</p><div class="row">${standalone?'<button class="btn o" data-act="backup">Tải bản sao lưu</button>':''}<label class="btn o" style="color:var(--ink)">Phục hồi từ file<input type="file" id="restore" accept=".json" hidden></label><button class="btn r" data-act="reset">Đặt lại dữ liệu ban đầu</button></div></div>`}
 };
 /* ---------- BÁN HÀNG ---------- */
@@ -454,10 +511,22 @@ function addItem(id){
   drawCart();
 }
 function dropTab(){drafts.splice(tab,1);if(!drafts.length)drafts=[newDraft()];tab=Math.min(tab,drafts.length-1)}
+function payError(d,t){
+  for(const i of d.items){const p=P(i.pid);if(!p)return `${i.name} không còn trong danh mục`;if(i.qty>p.stock)return `Không đủ tồn kho: ${p.name} (còn ${p.stock})`}
+  if(t.debt&&!d.cust)return 'Muốn ghi nợ thì phải chọn khách hàng';
+}
+/* Chuyển khoản: hiện mã QR trước, thu ngân xác nhận đã nhận tiền rồi mới lưu hóa đơn */
 function pay(){
   const d=D(),t=totals();if(!d.items.length)return;
-  for(const i of d.items){const p=P(i.pid);if(!p)return toast(`${i.name} không còn trong danh mục`,1);if(i.qty>p.stock)return toast(`Không đủ tồn kho: ${p.name} (còn ${p.stock})`,1)}
-  if(t.debt&&!d.cust)return toast('Muốn ghi nợ thì phải chọn khách hàng',1);
+  const err=payError(d,t);if(err)return toast(err,1);
+  const amt=t.total-t.debt;
+  if(d.method!=='Chuyển khoản'||!amt)return checkout();
+  const hd='HD'+pad((db.seq.HD||0)+1,5);
+  modal(`<h3>Quét mã để chuyển khoản</h3><div class="total" style="text-align:center">${vnd(amt)}</div>${qrBlock(amt,hd)}${t.debt?`<p class="hint c" style="text-align:center">Ghi nợ thêm ${vnd(t.debt)}</p>`:''}<p class="hint">Khách mở ứng dụng ngân hàng và quét mã, số tiền đã điền sẵn. Kiểm tra đã nhận đủ tiền rồi bấm Hoàn tất.</p><div class="row end"><button class="btn o" data-act="close">Quay lại</button><button class="btn" data-act="payDone">Đã nhận tiền · Hoàn tất</button></div>`);
+}
+function checkout(){
+  const d=D(),t=totals();if(!d.items.length)return;
+  const err=payError(d,t);if(err)return toast(err,1);
   const items=d.items.map(i=>{const p=P(i.pid);p.stock-=i.qty;return {pid:i.pid,name:i.name,unit:i.unit,qty:i.qty,price:i.price,cost:p.cost}});
   const o={id:uid(),code:code('HD'),date:dstr(new Date()),custId:d.cust,items,sub:t.sub,discount:t.disc,total:t.total,cost:sum(items,i=>i.qty*i.cost),paid:t.total-t.debt,method:d.method,note:d.note,user:user.name,by:user.u,status:'done'};
   db.orders.push(o);addCash('thu',o.paid,o.method,'Bán hàng',o.code);
@@ -469,7 +538,7 @@ function showOrder(o){
   modal(`<div style="text-align:center"><b style="font-size:16px">${esc(s.name)}</b><div class="hint">${esc(s.addr)} · ${esc(s.phone)}</div><h3 style="margin:10px 0 0">HÓA ĐƠN BÁN HÀNG</h3><div class="hint">${o.code} · ${dvn(o.date)} · ${esc(o.user)}</div></div>
   <p>Khách hàng: <b>${esc(custName(o))}</b>${c?' · '+esc(c.phone):''}${o.status==='cancel'?' <span class="tag r">Đã hủy</span>':''}</p>
   <div class="scroll"><table><thead><tr><th>Hàng</th><th class="n">SL</th><th class="n">Giá</th><th class="n">Thành tiền</th></tr></thead><tbody>${o.items.map(i=>`<tr><td>${esc(i.name)}</td><td class="n">${i.qty}</td><td class="n">${num(i.price)}</td><td class="n">${num(i.qty*i.price)}</td></tr>`).join('')}</tbody></table></div>
-  ${o.discount?line('Giảm giá','−'+vnd(o.discount)):''}${line('Tổng cộng',vnd(o.total))}${line('Đã thanh toán ('+o.method+')',vnd(o.paid))}${owed(o)?line('Còn nợ',vnd(owed(o))):''}${o.note?`<p class="hint">Ghi chú: ${esc(o.note)}</p>`:''}
+  ${o.discount?line('Giảm giá','−'+vnd(o.discount)):''}${line('Tổng cộng',vnd(o.total))}${line('Đã thanh toán ('+o.method+')',vnd(o.paid))}${owed(o)?line('Còn nợ',vnd(owed(o))):''}${owed(o)?`<p class="hint" style="text-align:center;margin:12px 0 0">Quét mã để chuyển khoản số tiền còn nợ</p>${qrBlock(owed(o),o.code)}`:''}${o.note?`<p class="hint">Ghi chú: ${esc(o.note)}</p>`:''}
   <p class="hint" style="text-align:center">${esc(s.footer)}</p>
   <div class="row end noprint">${o.status!=='cancel'&&isAdmin()?`<button class="btn r" data-act="cancelOrder" data-id="${o.id}">Hủy hóa đơn</button>`:''}${standalone?'<button class="btn o" data-act="print">In hóa đơn</button>':''}<button class="btn" data-act="close">Đóng</button></div>`);
 }
@@ -504,6 +573,7 @@ const ACT={
   clear:()=>{const go=()=>{dropTab();drawGrid();drawCart()};D().items.length?ask('Bỏ đơn hàng đang bán?',go):go()},
   quickPaid:v=>{D().paid=v;drawCart()},
   pay,
+  payDone:()=>{close();checkout()},
   posCust:()=>editCust(null,n=>{D().cust=n.id}),
 
   viewOrder:id=>{const o=myOrders().find(o=>o.id===id);o?showOrder(o):toast('Bạn không có quyền xem hóa đơn này',1)},
@@ -551,6 +621,11 @@ const ACT={
     if(u.role==='admin'&&o.role!=='admin'&&db.users.filter(x=>x.role==='admin').length<2){toast('Phải còn ít nhất một tài khoản quản trị',1);return false}
     if(id&&o.u!==u.u)db.orders.forEach(x=>{if(x.by===u.u)x.by=o.u});
     if(id)Object.assign(u,o);else db.users.push(o)})},
+  editBank:()=>{const b=bank();formBox('Tài khoản nhận chuyển khoản',[['bin','Ngân hàng',b.bin||'',[['','-- Chọn ngân hàng --'],...BANKS],1],['acc','Số tài khoản',b.acc||''],['name','Tên chủ tài khoản',b.name||'']],o=>{
+    o.acc=o.acc.replace(/\s/g,'');o.name=ascii(o.name);
+    if(!o.bin&&!o.acc){db.store.bank={bin:'',acc:'',name:''};return}
+    if(!o.bin||!/^[0-9A-Za-z]{4,19}$/.test(o.acc)){toast('Chọn ngân hàng và nhập số tài khoản hợp lệ',1);return false}
+    db.store.bank=o})},
   backup:()=>download('sao-luu-'+today()+'.json',JSON.stringify(db),'application/json'),
   reset:()=>ask('Xóa toàn bộ thay đổi và đặt lại dữ liệu ban đầu?',()=>{seed();save();drafts=[newDraft()];tab=0;receipt={sup:'',items:[],paid:''};shell();render();toast('Đã đặt lại dữ liệu')})
 };
