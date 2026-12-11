@@ -105,6 +105,8 @@ label{display:block;font-size:13px;font-weight:600;color:var(--mute)}label input
 @media print{body *{visibility:hidden}.box,.box *{visibility:visible}.modal{position:absolute;background:none}.box{box-shadow:none;max-height:none}.noprint{display:none!important}}
 a.btn{text-decoration:none}
 .qrsvg{width:220px;height:220px;stroke:none;display:block;margin:6px auto}
+tfoot td{font-weight:700;background:#f8fafc;border-bottom:0}
+.meter+.meter{margin-top:3px}
 </style>
 <div id="root"></div>
 <div class="modal" id="modal"><div class="box" id="box"></div></div>
@@ -137,6 +139,10 @@ const live=()=>db.orders.filter(o=>o.status!=='cancel');
 const mine=o=>isAdmin()||o.by===user?.u;
 const myOrders=()=>db.orders.filter(mine),myLive=()=>live().filter(mine);
 const owed=o=>o.status==='cancel'?0:Math.max(0,o.total-o.paid);
+/* Thu ngân lập đơn: theo tài khoản (by); đơn cũ không rõ tài khoản thì gom theo tên người lập */
+const byKey=o=>o.by||'?'+(o.user||'');
+const staffName=o=>db.users.find(u=>u.u===o.by)?.name||o.user||'Không rõ';
+const staffList=()=>{const m=new Map(db.users.map(u=>[u.u,u.name]));db.orders.forEach(o=>{const k=byKey(o);if(!m.has(k))m.set(k,o.user||'Không rõ')});return [...m]};
 const custDebt=id=>sum(db.orders.filter(o=>o.custId===id),owed);
 const supDebt=id=>sum(db.imports.filter(i=>i.supId===id),i=>i.total-i.paid);
 const lowStock=()=>db.products.filter(p=>p.active&&p.stock<=p.min);
@@ -146,11 +152,27 @@ function addCash(type,amount,method,desc,ref,date){
 }
 function save(){try{localStorage.setItem(KEY,JSON.stringify(db))}catch(e){}}
 /* Gắn tài khoản lập đơn (by) cho dữ liệu cũ chỉ có tên người lập */
-function migrate(){db.orders.forEach(o=>{if(!o.by)o.by=db.users.find(u=>u.name===o.user)?.u||''});return db}
+function migrate(){
+  db.orders.forEach(o=>{if(!o.by)o.by=db.users.find(u=>u.name===o.user)?.u||''});
+  /* Dữ liệu mẫu đời cũ chỉ có 1 thu ngân: bổ sung các thu ngân mẫu và chia hóa đơn của thu ngân cũ cho họ */
+  if(!db.ver){
+    const u=db.users;
+    if(u.length===2&&u[0].u==='admin'&&u[1].u==='thungan'&&u[1].name==='Thu ngân'){
+      u[1].name='Thu ngân Hà';
+      u.push(...[['thungan2','Thu ngân Minh'],['thungan3','Thu ngân Lan'],['thungan4','Thu ngân Phúc']].map(([x,name])=>({u:x,p:'123456',name,role:'staff'})));
+      const recent=daysAgo(59);
+      db.orders.forEach(o=>{if(o.by!=='thungan')return;
+        const pool=o.date.slice(0,10)>=recent?u.slice(1):u.slice(1,4),k=[...o.code].reduce((h,c)=>h*31+c.charCodeAt(0)>>>0,7);
+        const s=pool[k%pool.length];o.by=s.u;o.user=s.name});
+    }
+    db.ver=3;
+  }
+  return db;
+}
 
 function seed(){
   db={seq:{},store:{name:'Bách Hóa Minh An',phone:'028 3822 1234',addr:'25 Nguyễn Văn Cừ, Q.5, TP.HCM',footer:'Cảm ơn quý khách, hẹn gặp lại!',bank:{bin:'',acc:'',name:''}},
-    users:[{u:'admin',p:'123456',name:'Quản lý',role:'admin'},{u:'thungan',p:'123456',name:'Thu ngân',role:'staff'}],
+    users:[{u:'admin',p:'123456',name:'Quản lý',role:'admin'},{u:'thungan',p:'123456',name:'Thu ngân Hà',role:'staff'},{u:'thungan2',p:'123456',name:'Thu ngân Minh',role:'staff'},{u:'thungan3',p:'123456',name:'Thu ngân Lan',role:'staff'},{u:'thungan4',p:'123456',name:'Thu ngân Phúc',role:'staff'}],
     products:[],customers:[],suppliers:[],orders:[],imports:[],cash:[],custPrices:{}};
   let r=7;const rnd=()=>(r=(r*9301+49297)%233280)/233280,pick=a=>a[Math.floor(rnd()*a.length)];
   const G={
@@ -194,7 +216,9 @@ function seed(){
         if(c)(db.custPrices[c.id]??={})[p.id]={price,date:dstr(day)};
       }
       const total=sum(items,i=>i.qty*i.price),paid=c?.type==='si'&&back<45&&rnd()<.25?0:total,method=rnd()<.3?'Chuyển khoản':'Tiền mặt',hd=code('HD');
-      db.orders.push({id:uid(),code:hd,date:dstr(day),custId:c?.id||'',items,sub:total,discount:0,total,cost:sum(items,i=>i.qty*i.cost),paid,method,note:'',user:rnd()<.5?'Quản lý':'Thu ngân',status:'done'});
+      /* Quản lý thỉnh thoảng đứng quầy; thu ngân Phúc mới vào làm 60 ngày gần đây */
+      const seller=rnd()<.15?db.users[0]:pick(db.users.filter(u=>u.role==='staff'&&(u.u!=='thungan4'||back<60)));
+      db.orders.push({id:uid(),code:hd,date:dstr(day),custId:c?.id||'',items,sub:total,discount:0,total,cost:sum(items,i=>i.qty*i.cost),paid,method,note:'',user:seller.name,by:seller.u,status:'done'});
       addCash('thu',paid,method,'Bán hàng',hd,dstr(day));
     }
   }
@@ -216,6 +240,7 @@ const ICON={
  chart:'<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
  truck:'<path d="M2 6h12v11H2zM14 10h4l4 4v3h-8"/><circle cx="6" cy="18" r="2"/><circle cx="17" cy="18" r="2"/>',
  wallet:'<rect x="3" y="6" width="18" height="14" rx="2"/><path d="M3 10h18M7 6l9-3 1 3M16 15h2"/>',
+ badge:'<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-7 8-7s8 3 8 7"/>',
  gear:'<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/>',
  bell:'<path d="M6 9a6 6 0 0112 0c0 7 3 7 3 8H3c0-1 3-1 3-8M10 21h4"/>'};
 const ic=k=>`<svg viewBox="0 0 24 24">${ICON[k]}</svg>`;
@@ -321,6 +346,7 @@ const orderCols=()=>[
   {h:'Mã HĐ',c:o=>`<button class="btn o sm" data-act="viewOrder" data-id="${o.id}">${o.code}</button>`,v:o=>o.code},
   {h:'Thời gian',c:o=>`<span class="nw">${dvn(o.date)}</span>`,v:o=>o.date},
   {h:'Khách hàng',c:o=>esc(custName(o)),v:custName},
+  ...(isAdmin()?[{h:'Thu ngân',c:o=>esc(staffName(o)),v:staffName}]:[]),
   {h:'Tổng tiền',n:1,c:o=>num(o.total),v:o=>o.total},
   {h:'Còn nợ',n:1,c:o=>owed(o)?`<span class="tag a">${num(owed(o))}</span>`:'—',v:owed},
   {h:'Trạng thái',c:o=>o.status==='cancel'?'<span class="tag r">Đã hủy</span>':owed(o)?'<span class="tag a">Ghi nợ</span>':'<span class="tag g">Hoàn thành</span>'}];
@@ -339,16 +365,17 @@ PAGES['tong-quan']={title:'Tổng quan',icon:'dash',body(){
   <div class="cols">${days.map(d=>`<div class="col" title="${dvn(d.key)}: ${vnd(d.rev)}"><span class="v">${range<=14?num(d.rev/1000):''}</span><div class="t"><i style="height:${d.rev/max*100}%;width:min(34px,80%)"></i></div><span>${range<=14?d.key.slice(8)+'/'+d.key.slice(5,7):d.key.slice(8)}</span></div>`).join('')}</div></div>
   <div class="card"><div class="head">Bán chạy 30 ngày</div>${best.map(([n,q])=>`<div style="margin-bottom:9px"><div class="row between"><span>${esc(n)}</span><b>${num(q)}</b></div><div class="meter"><i style="width:${q/best[0][1]*100}%"></i></div></div>`).join('')||'<div class="empty">Chưa có dữ liệu</div>'}</div></div>
   <div class="${A?'two':''}"><div class="card"><div class="head">Hóa đơn gần đây<a class="btn o sm" href="#hoa-don">Xem tất cả</a></div><div class="scroll"><table><tbody>${myOrders().reverse().slice(0,6).map(o=>`<tr><td><button class="btn o sm" data-act="viewOrder" data-id="${o.id}">${o.code}</button></td><td class="nw">${dvn(o.date)}</td><td>${esc(custName(o))}</td><td class="n">${num(o.total)}</td></tr>`).join('')}</tbody></table></div></div>
-  ${A?`<div class="card"><div class="head">Sắp hết hàng (${low.length})<a class="btn o sm" href="#nhap-hang">Nhập hàng</a></div>${low.slice(0,6).map(p=>`<div class="li"><span>${esc(p.name)}</span><span class="tag r">Còn ${num(p.stock)}</span></div>`).join('')||'<div class="empty">Kho đang đủ hàng</div>'}</div>`:''}</div>`;
+  ${A?`<div><div class="card"><div class="head">Thu ngân hôm nay<button class="btn o sm" data-act="staffPeriod" data-id="today">Chi tiết</button></div>${(s=>s.filter(x=>x.n).map(x=>`<div class="li"><span><b>${esc(x.name)}</b><div class="hint">${num(x.n)} hóa đơn</div></span><span style="text-align:right">${vnd(x.rev)}<div class="hint" style="color:var(--ok)">LN ${vnd(x.rev-x.cost)}</div></span></div>`).join('')+(s.some(x=>!x.n)?`<p class="hint" style="margin:8px 0 0">Chưa bán đơn nào: ${s.filter(x=>!x.n).map(x=>esc(x.name)).join(', ')}</p>`:''))(staffStats({from:today(),to:today()}).staff)}</div>
+  <div class="card"><div class="head">Sắp hết hàng (${low.length})<a class="btn o sm" href="#nhap-hang">Nhập hàng</a></div>${low.slice(0,6).map(p=>`<div class="li"><span>${esc(p.name)}</span><span class="tag r">Còn ${num(p.stock)}</span></div>`).join('')||'<div class="empty">Kho đang đủ hàng</div>'}</div></div>`:''}</div>`;
 }};
 
 /* ----- Hóa đơn ----- */
 PAGES['hoa-don']={title:'Hóa đơn',icon:'bill',
-  head:()=>`<div class="row">${search('Tìm mã hóa đơn, khách hàng...')}${dates()}${filter('status',[['','Tất cả trạng thái'],['done','Hoàn thành'],['debt','Ghi nợ'],['cancel','Đã hủy']],'Trạng thái')}${filter('method',[['','Mọi hình thức'],['Tiền mặt','Tiền mặt'],['Chuyển khoản','Chuyển khoản']],'Thanh toán')}${exportBtn()}</div>`,
-  rows(){const f=F();return myOrders().reverse().filter(o=>has(o.code+' '+custName(o),f.q)&&inRange(o.date,f)&&(!f.method||o.method===f.method)&&(!f.status||(f.status==='cancel'?o.status==='cancel':f.status==='debt'?owed(o)>0:o.status!=='cancel'&&!owed(o))))},
+  head:()=>`<div class="row">${search('Tìm mã hóa đơn, khách hàng...')}${dates()}${isAdmin()?filter('by',[['','Tất cả thu ngân'],...staffList()],'Thu ngân'):''}${filter('status',[['','Tất cả trạng thái'],['done','Hoàn thành'],['debt','Ghi nợ'],['cancel','Đã hủy']],'Trạng thái')}${filter('method',[['','Mọi hình thức'],['Tiền mặt','Tiền mặt'],['Chuyển khoản','Chuyển khoản']],'Thanh toán')}${exportBtn()}</div>`,
+  rows(){const f=F();return myOrders().reverse().filter(o=>has(o.code+' '+custName(o),f.q)&&inRange(o.date,f)&&(!f.by||byKey(o)===f.by)&&(!f.method||o.method===f.method)&&(!f.status||(f.status==='cancel'?o.status==='cancel':f.status==='debt'?owed(o)>0:o.status!=='cancel'&&!owed(o))))},
   body(){const r=this.rows(),ok=r.filter(o=>o.status!=='cancel');
-    return `<p class="hint">${isAdmin()?'':'Chỉ hiện hóa đơn do bạn lập · '}Tổng doanh thu theo bộ lọc: <b>${vnd(sum(ok,o=>o.total))}</b> · Còn nợ: <b>${vnd(sum(ok,owed))}</b></p>${table('hoa-don',r,orderCols())}`},
-  csv(){return [['Mã HĐ','Thời gian','Khách hàng','Tổng tiền','Đã trả','Trạng thái'],...this.rows().map(o=>[o.code,o.date,custName(o),o.total,o.paid,o.status==='cancel'?'Đã hủy':'Hoàn thành'])]}
+    return `<p class="hint">${isAdmin()?'':'Chỉ hiện hóa đơn do bạn lập · '}Tổng doanh thu theo bộ lọc: <b>${vnd(sum(ok,o=>o.total))}</b>${isAdmin()?` · Lợi nhuận gộp: <b>${vnd(sum(ok,o=>o.total-o.cost))}</b>`:''} · Còn nợ: <b>${vnd(sum(ok,owed))}</b></p>${table('hoa-don',r,orderCols())}`},
+  csv(){return [['Mã HĐ','Thời gian','Khách hàng','Thu ngân','Tổng tiền','Đã trả','Trạng thái'],...this.rows().map(o=>[o.code,o.date,custName(o),staffName(o),o.total,o.paid,o.status==='cancel'?'Đã hủy':'Hoàn thành'])]}
 };
 
 /* ----- Sản phẩm ----- */
@@ -420,7 +447,7 @@ PAGES['so-quy']={title:'Sổ quỹ',icon:'wallet',admin:1,
 };
 
 /* ----- Báo cáo ----- */
-PAGES['bao-cao']={title:'Báo cáo doanh thu & lợi nhuận',icon:'chart',admin:1,
+PAGES['bao-cao']={title:'Báo cáo doanh thu & lợi nhuận',icon:'chart',admin:1,sync:1,
   head(){const f=F();f.mode||='day';f.month||=today().slice(0,7);f.year||=today().slice(0,4);
     const years=[...new Set(db.orders.map(o=>o.date.slice(0,4)))].sort();
     return `<div class="row">${filter('mode',[['day','Theo ngày'],['month','Theo tháng'],['year','Theo năm']],'Kiểu báo cáo')}<input type="month" data-f="month" value="${f.month}" id="rmonth" aria-label="Tháng">${filter('year',years.map(y=>[y,'Năm '+y]),'Năm')}<span class="grow"></span>${exportBtn()}</div>`},
@@ -446,10 +473,67 @@ PAGES['bao-cao']={title:'Báo cáo doanh thu & lợi nhuận',icon:'chart',admin
   csv(){return [['Kỳ','Số hóa đơn','Doanh thu','Giá vốn','Lợi nhuận'],...this.data().rows.map(r=>[r.l,r.n,r.rev,r.cost,r.rev-r.cost])]}
 };
 
+/* ----- Doanh số theo thu ngân (chỉ quản trị) ----- */
+const PRESETS=[['today','Hôm nay'],['yesterday','Hôm qua'],['7','7 ngày qua'],['month','Tháng này'],['lastmonth','Tháng trước'],['all','Toàn bộ thời gian'],['custom','Chọn ngày...']];
+function period(f){
+  const t=today();
+  switch(f.preset){
+    case 'today':return {from:t,to:t};
+    case 'yesterday':{const y=daysAgo(1);return {from:y,to:y}}
+    case '7':return {from:daysAgo(6),to:t};
+    case 'month':return {from:t.slice(0,8)+'01',to:t};
+    case 'lastmonth':{const d=new Date();d.setDate(0);const e=dstr(d).slice(0,10);return {from:e.slice(0,8)+'01',to:e}}
+    case 'custom':return {from:f.from||'',to:f.to||''};
+    default:return {from:'',to:''};
+  }
+}
+/* Gom hóa đơn trong kỳ theo thu ngân; tài khoản chưa bán đơn nào vẫn hiện với số 0 */
+function staffStats(p){
+  const m={},os=db.orders.filter(o=>inRange(o.date,p));
+  const get=(k,name)=>{const u=db.users.find(x=>x.u===k);return m[k]??={k,name:u?.name||name||'Không rõ',role:u?.role,login:u?.u||'',n:0,cancel:0,rev:0,cost:0,debt:0,days:{}}};
+  db.users.forEach(u=>get(u.u));
+  os.forEach(o=>{const x=get(byKey(o),o.user);if(o.status==='cancel'){x.cancel++;return}
+    x.n++;x.rev+=o.total;x.cost+=o.cost;x.debt+=owed(o);
+    const d=x.days[o.date.slice(0,10)]??={rev:0,cost:0,n:0};d.rev+=o.total;d.cost+=o.cost;d.n++});
+  const staff=Object.values(m).sort((a,b)=>b.rev-a.rev||a.name.localeCompare(b.name,'vi'));
+  const T={n:sum(staff,x=>x.n),cancel:sum(staff,x=>x.cancel),rev:sum(staff,x=>x.rev),cost:sum(staff,x=>x.cost),debt:sum(staff,x=>x.debt)};
+  const days=[...new Set(staff.flatMap(x=>Object.keys(x.days)))].sort().reverse();
+  return {staff,T,days};
+}
+const pct=(a,b)=>b?(a/b*100).toFixed(1)+'%':'—';
+PAGES['thu-ngan']={title:'Doanh số theo thu ngân',icon:'badge',admin:1,sync:1,
+  head(){F().preset||='month';
+    return `<div class="row">${filter('preset',PRESETS,'Khoảng thời gian')}${filter('who',[['','Tất cả thu ngân'],...staffList()],'Thu ngân')}<span class="row" id="tnd">${dates()}</span><span class="grow"></span>${exportBtn()}</div>`},
+  after(){$('#tnd').hidden=F().preset!=='custom'},
+  body(){const p=period(F()),who=F().who,{staff,T,days:allDays}=staffStats(p),max=Math.max(1,...staff.map(x=>x.rev));
+    /* Chọn một thu ngân: số tổng và bảng theo ngày chỉ của người đó, phần so sánh vẫn hiện đủ mọi người */
+    const one=who?staff.find(x=>x.k===who)||{name:staffList().find(s=>s[0]===who)?.[1]||'',n:0,cancel:0,rev:0,cost:0,debt:0,days:{}}:null;
+    const K=one||T,act=(one?[one]:staff).filter(x=>x.n),days=one?Object.keys(one.days).sort().reverse():allDays,nm=one?' · '+esc(one.name):'';
+    const label=!p.from&&!p.to?'Toàn bộ thời gian':p.from===p.to?dvn(p.from):`${p.from?dvn(p.from):'…'} – ${p.to?dvn(p.to):'…'}`;
+    const prof=x=>x.rev-x.cost;
+    return `<p class="hint">Kỳ: <b>${label}</b> · Doanh thu và lợi nhuận không tính hóa đơn đã hủy · Lợi nhuận gộp = doanh thu − giá vốn hàng bán.</p>
+    <div class="kpis">${kpi('chart',(one?'Doanh thu':'Tổng doanh thu')+nm,vnd(K.rev)+(one&&T.rev?` <span class="tag">${pct(K.rev,T.rev)} cửa hàng</span>`:''))}${kpi('wallet',(one?'Lợi nhuận gộp':'Tổng lợi nhuận gộp')+nm,vnd(prof(K))+(K.rev?` <span class="tag g">${pct(prof(K),K.rev)}</span>`:''),'g')}${kpi('bill',(one?'Hóa đơn':'Tổng hóa đơn')+nm,num(K.n)+(K.cancel?` <span class="tag r">${K.cancel} hủy</span>`:''),'a')}${kpi('users','Khách còn nợ'+nm,vnd(K.debt),'r')}</div>
+    <div class="head">So sánh giữa các thu ngân<span class="legend"><span><i></i>Doanh thu</span><span><i style="background:var(--ok)"></i>Lợi nhuận</span></span></div>
+    ${staff.map(x=>`<div style="margin-bottom:12px"><div class="row between"><span><b>${esc(x.name)}</b> <span class="hint">${num(x.n)} hóa đơn · ${pct(x.rev,T.rev)} doanh thu</span></span><span class="nw">${vnd(x.rev)} · <b style="color:var(--ok)">${vnd(prof(x))}</b></span></div><div class="meter"><i style="width:${x.rev/max*100}%"></i></div><div class="meter"><i style="width:${Math.max(0,prof(x))/max*100}%;background:var(--ok)"></i></div></div>`).join('')}
+    <div class="head" style="margin-top:18px">Bảng tổng hợp</div>
+    <div class="scroll"><table><thead><tr><th>Thu ngân</th><th class="n">Số HĐ</th><th class="n">HĐ hủy</th><th class="n">Doanh thu</th><th class="n">Giá vốn</th><th class="n">Lợi nhuận</th><th class="n">Tỷ suất LN</th><th class="n">TB / hóa đơn</th><th class="n">Khách còn nợ</th><th></th></tr></thead>
+    <tbody>${staff.map(x=>`<tr${one&&x.k===who?' style="background:var(--pri2)"':''}><td><b>${esc(x.name)}</b> ${x.role?`<span class="tag ${x.role==='admin'?'':'a'}">${x.role==='admin'?'Quản trị':'Nhân viên'}</span>`:'<span class="tag r">Không còn tài khoản</span>'}${x.login?`<div class="hint">${esc(x.login)}</div>`:''}</td>
+      <td class="n">${num(x.n)}</td><td class="n">${x.cancel?`<span class="tag r">${x.cancel}</span>`:'—'}</td><td class="n">${num(x.rev)}</td><td class="n">${num(x.cost)}</td><td class="n"><b style="color:var(--ok)">${num(prof(x))}</b></td><td class="n">${pct(prof(x),x.rev)}</td><td class="n">${x.n?num(x.rev/x.n):'—'}</td><td class="n">${x.debt?`<span class="tag a">${num(x.debt)}</span>`:'—'}</td>
+      <td class="n"><button class="btn o sm" data-act="staffOrders" data-id="${esc(x.k)}">Xem hóa đơn</button></td></tr>`).join('')}</tbody>
+    <tfoot><tr><td>Tổng cộng</td><td class="n">${num(T.n)}</td><td class="n">${T.cancel||'—'}</td><td class="n">${num(T.rev)}</td><td class="n">${num(T.cost)}</td><td class="n" style="color:var(--ok)">${num(prof(T))}</td><td class="n">${pct(prof(T),T.rev)}</td><td class="n">${T.n?num(T.rev/T.n):'—'}</td><td class="n">${num(T.debt)}</td><td></td></tr></tfoot></table></div>
+    <div class="head" style="margin-top:22px">Chi tiết theo ngày${nm}<span class="hint">mỗi ô: doanh thu / lợi nhuận</span></div>
+    ${table('thu-ngan',days,[{h:'Ngày',c:d=>`<span class="nw">${dvn(d)}</span>`,v:d=>d},
+      ...act.map(x=>({h:esc(x.name),n:1,c:d=>{const y=x.days[d];return y?`${num(y.rev)}<div class="hint">LN ${num(y.rev-y.cost)} · ${y.n} HĐ</div>`:'—'},v:d=>x.days[d]?.rev||0})),
+      {h:'Tổng doanh thu',n:1,c:d=>`<b>${num(sum(act,x=>x.days[d]?.rev||0))}</b>`,v:d=>sum(act,x=>x.days[d]?.rev||0)},
+      {h:'Tổng lợi nhuận',n:1,c:d=>`<b style="color:var(--ok)">${num(sum(act,x=>{const y=x.days[d];return y?y.rev-y.cost:0}))}</b>`,v:d=>sum(act,x=>{const y=x.days[d];return y?y.rev-y.cost:0})}],'Không có hóa đơn trong kỳ này')}`},
+  csv(){const {staff,T}=staffStats(period(F())),row=x=>[x.rev-x.cost,x.rev?Math.round((x.rev-x.cost)/x.rev*1000)/10:0,x.debt];
+    return [['Thu ngân','Tài khoản','Số HĐ','HĐ hủy','Doanh thu','Giá vốn','Lợi nhuận','Tỷ suất LN (%)','Khách còn nợ'],...staff.map(x=>[x.name,x.login,x.n,x.cancel,x.rev,x.cost,...row(x)]),['Tổng cộng','',T.n,T.cancel,T.rev,T.cost,...row(T)]]}
+};
+
 /* ----- Cài đặt ----- */
 PAGES['cai-dat']={title:'Thiết lập cửa hàng',icon:'gear',admin:1,body(){const s=db.store;
   return `<div class="half"><div class="card"><div class="head">Thông tin cửa hàng<button class="btn o sm" data-act="editStore">Sửa</button></div>${[['Tên',s.name],['Điện thoại',s.phone],['Địa chỉ',s.addr],['Lời cuối hóa đơn',s.footer]].map(([a,b])=>`<div class="li"><span class="hint">${a}</span><span style="text-align:right;flex:1">${esc(b)}</span></div>`).join('')}</div>
-  <div class="card"><div class="head">Tài khoản nhân viên<button class="btn o sm" data-act="editUser">+ Thêm</button></div>${db.users.map(u=>`<div class="li"><span><b>${esc(u.name)}</b> <span class="hint">${esc(u.u)}</span></span><span><span class="tag ${u.role==='admin'?'':'a'}">${u.role==='admin'?'Quản trị':'Nhân viên'}</span> <button class="btn o sm" data-act="editUser" data-id="${esc(u.u)}">Sửa</button></span></div>`).join('')}<p class="hint" style="margin-bottom:0"><b>Quản trị:</b> xem và thao tác toàn bộ.<br><b>Nhân viên:</b> bán hàng, quản lý khách hàng; chỉ xem số đơn, doanh thu, giá bán của hóa đơn do chính mình lập. Không xem giá vốn, giá nhập, lợi nhuận, hàng hóa &amp; tồn kho, nhập hàng, nhà cung cấp, sổ quỹ, báo cáo, thiết lập.</p></div></div>
+  <div class="card"><div class="head">Tài khoản nhân viên<button class="btn o sm" data-act="editUser">+ Thêm</button></div>${db.users.map(u=>`<div class="li"><span><b>${esc(u.name)}</b> <span class="hint">${esc(u.u)}</span></span><span><span class="tag ${u.role==='admin'?'':'a'}">${u.role==='admin'?'Quản trị':'Nhân viên'}</span> <button class="btn o sm" data-act="editUser" data-id="${esc(u.u)}">Sửa</button></span></div>`).join('')}<p class="hint" style="margin-bottom:0"><b>Quản trị:</b> xem và thao tác toàn bộ.<br><b>Nhân viên:</b> bán hàng, quản lý khách hàng; chỉ xem số đơn, doanh thu, giá bán của hóa đơn do chính mình lập. Không xem giá vốn, giá nhập, lợi nhuận, hàng hóa &amp; tồn kho, nhập hàng, nhà cung cấp, sổ quỹ, báo cáo, doanh số thu ngân, thiết lập.</p></div></div>
   <div class="card"><div class="head">Tài khoản nhận chuyển khoản<button class="btn o sm" data-act="editBank">Sửa</button></div>${bankOK()?`<div class="row" style="align-items:center">${qrBlock(0,'')}<p class="hint" style="flex:1 1 240px">Khi bán hàng chọn <b>Chuyển khoản</b>, mã QR hiện ra kèm sẵn số tiền và mã hóa đơn để khách quét. Mã bên cạnh là mã tĩnh (khách tự nhập số tiền), có thể in dán tại quầy.</p></div>`:'<p class="hint">Chưa cài nên đang dùng <b>mã QR minh họa</b> để demo (quét không chuyển được tiền). Thêm ngân hàng và số tài khoản thật để dùng mã VietQR thật.</p>'}</div>
   <div class="card"><div class="head">Dữ liệu</div><p class="hint">Dữ liệu được lưu trong trình duyệt của máy này.</p><div class="row">${standalone?'<button class="btn o" data-act="backup">Tải bản sao lưu</button>':''}<label class="btn o" style="color:var(--ink)">Phục hồi từ file<input type="file" id="restore" accept=".json" hidden></label><button class="btn r" data-act="reset">Đặt lại dữ liệu ban đầu</button></div></div>`}
 };
@@ -576,6 +660,8 @@ const ACT={
   payDone:()=>{close();checkout()},
   posCust:()=>editCust(null,n=>{D().cust=n.id}),
 
+  staffOrders:k=>{const p=period(st('thu-ngan').f);Object.assign(st('hoa-don'),{page:1,f:{by:k,from:p.from,to:p.to}});go('hoa-don')},
+  staffPeriod:id=>{st('thu-ngan').f={preset:id};st('thu-ngan').page=1;go('thu-ngan')},
   viewOrder:id=>{const o=myOrders().find(o=>o.id===id);o?showOrder(o):toast('Bạn không có quyền xem hóa đơn này',1)},
   cancelOrder:id=>{const o=db.orders.find(x=>x.id===id);ask(`Hủy hóa đơn ${o.code}? Hàng được trả lại kho và hoàn ${vnd(o.paid)}.`,()=>{
     if(o.status==='cancel')return;
@@ -632,7 +718,7 @@ const ACT={
 let histId='';
 
 /* ---------- KHUNG & ĐIỀU HƯỚNG ---------- */
-const MENU=[['',['tong-quan','ban-hang','hoa-don']],['Hàng hóa',['san-pham','nhap-hang','nha-cung-cap']],['Đối tác & tiền',['khach-hang','so-quy']],['Quản trị',['bao-cao','cai-dat']]];
+const MENU=[['',['tong-quan','ban-hang','hoa-don']],['Hàng hóa',['san-pham','nhap-hang','nha-cung-cap']],['Đối tác & tiền',['khach-hang','so-quy']],['Quản trị',['bao-cao','thu-ngan','cai-dat']]];
 const allowed=k=>PAGES[k]&&(isAdmin()||!PAGES[k].admin);
 const menu=on=>$('.app')?.classList.toggle('open',on);
 function shell(){
@@ -659,7 +745,7 @@ function render(){
 }
 function refresh(){
   if($('#hist')&&$('#modal').classList.contains('on')){$('#hist').innerHTML=table('history',myOrders().filter(o=>o.custId===histId).reverse(),orderCols());return}
-  const p=PAGES[view];if(!p.body)return;$('#body').innerHTML=p.body();if(view==='bao-cao')p.after();
+  const p=PAGES[view];if(!p.body)return;$('#body').innerHTML=p.body();if(p.sync)p.after();
 }
 function go(h){try{history.replaceState(null,'','#'+h)}catch(e){}route(h)}
 function route(h=location.hash.slice(1)){
@@ -670,7 +756,7 @@ function showLogin(){
   close();
   $('#root').innerHTML=`<div class="login"><div class="panel" id="login"><div><h1>${esc(db.store.name)}</h1><div class="hint">Đăng nhập hệ thống quản lý bán hàng</div></div>
   <label>Tên đăng nhập<input id="lu" autocomplete="off" autocapitalize="none" spellcheck="false" value="admin"></label><label>Mật khẩu<input id="lp" type="password" autocomplete="off" value="123456"></label>
-  <button class="btn" data-act="login" style="min-height:44px">Đăng nhập</button><div class="hint c" id="lerr" role="alert"></div><div class="hint">Tài khoản mặc định: <b>admin</b> (quản trị) hoặc <b>thungan</b> (nhân viên), mật khẩu <b>123456</b>.</div></div></div>`;
+  <button class="btn" data-act="login" style="min-height:44px">Đăng nhập</button><div class="hint c" id="lerr" role="alert"></div><div class="hint">Tài khoản mặc định: <b>admin</b> (quản trị) hoặc <b>thungan</b>, <b>thungan2</b>, <b>thungan3</b>, <b>thungan4</b> (thu ngân), mật khẩu <b>123456</b>.</div></div></div>`;
 }
 ACT.login=()=>{
   const name=$('#lu').value.trim().toLowerCase(),u=db.users.find(x=>x.u.toLowerCase()===name&&x.p===$('#lp').value);
